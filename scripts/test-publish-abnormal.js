@@ -18,6 +18,7 @@ fs.mkdirSync(outDir, { recursive: true });
 
 const outcomeBundle = path.join(outDir, "publishOutcome.cjs");
 const resultBundle = path.join(outDir, "publishResult.cjs");
+const dyReceiptBundle = path.join(outDir, "dyPublishReceipt.cjs");
 
 buildSync({
   entryPoints: [path.join(root, "src/main/services/upLoad/publishOutcome.js")],
@@ -37,6 +38,13 @@ buildSync({
 
 const { replyPublishOutcome } = require(outcomeBundle);
 const { resolvePublishCompletion } = require(resultBundle);
+buildSync({
+  entryPoints: [path.join(root, "src/main/services/upLoad/dyPublishReceipt.js")],
+  platform: "node",
+  format: "cjs",
+  outfile: dyReceiptBundle,
+});
+const { watchDyPublishReceipt } = require(dyReceiptBundle);
 
 function createPage(urls) {
   let i = 0;
@@ -83,7 +91,91 @@ function createSignalPage(urls, full, overlay) {
   return page;
 }
 
+async function runDouyinPublication(responses, urls) {
+  const page = createTextPage(urls, "发布成功");
+  let listener;
+  let polls = 0;
+  page.on = (event, callback) => {
+    assert.strictEqual(event, "response");
+    listener = callback;
+  };
+  page.off = (event, callback) => {
+    assert.strictEqual(event, "response");
+    assert.strictEqual(callback, listener);
+    listener = undefined;
+  };
+  const advance = page.waitForTimeout;
+  page.waitForTimeout = async () => {
+    polls += 1;
+    await advance();
+    for (const response of responses[polls] || []) await listener(response);
+  };
+  const event = createEvent();
+  const receipt = watchDyPublishReceipt(page);
+  try {
+    await replyPublishOutcome({
+      page,
+      data: { pt: "抖音", closeWindowAfterPublish: false },
+      window: null,
+      event,
+      urlBefore: urls[0],
+      readPlatformVerdict: receipt.read,
+    });
+  } finally {
+    receipt.dispose();
+  }
+  assert.strictEqual(listener, undefined);
+  return { ...event.calls[0].payload, polls };
+}
+
+function dyResponse(path, body, options = {}) {
+  const { method = "POST", status = 200, host = "creator.douyin.com" } = options;
+  return {
+    request: () => ({ method: () => method }),
+    url: () => "https://" + host + path,
+    ok: () => status >= 200 && status < 300,
+    status: () => status,
+    json: async () => body,
+  };
+}
+
 (async () => {
+  const post = "https://creator.douyin.com/creator-micro/content/post/video";
+  const manage = "https://creator.douyin.com/creator-micro/content/manage";
+  const create = "/web/api/media/aweme/create_v2/?x=1";
+  const workId = "7612345678901234567";
+  const success = { status_code: 0, data: { aweme_id: workId } };
+  // 重现页面在资格检查期间给出成功文本。只有随后实际建稿的回包可以结束等待。
+  const delayed = await runDouyinPublication({
+    1: [dyResponse("/aweme/v1/open/publish/limit_app_groups/", success)],
+    2: [dyResponse(create, success, { method: "GET" }), dyResponse(create, success, { host: "www.example.com" })],
+    3: [dyResponse(create, success)],
+  }, [post, manage]);
+  assert.strictEqual(delayed.polls, 3);
+  assert.strictEqual(delayed.workId, workId);
+  assert.strictEqual(delayed.publishSignal, "dy_work_created");
+  assert.strictEqual(resolvePublishCompletion(delayed).exitCode, 0);
+
+  const incomplete = await runDouyinPublication({
+    1: [dyResponse(create, { status_code: 0 })],
+  }, [post, ""]);
+  assert.strictEqual(incomplete.publishSignal, "none");
+  assert.strictEqual(resolvePublishCompletion(incomplete).exitCode, 4);
+  assert.strictEqual(resolvePublishCompletion(incomplete).recordStatus, "abnormal");
+
+  const rejected = await runDouyinPublication({
+    1: [dyResponse(create, { status_code: 101, status_msg: "平台拒绝测试稿" })],
+  }, [post]);
+  assert.strictEqual(rejected.publishSignal, "dy_create_rejected");
+  assert.strictEqual(rejected.publishBlockHint, "平台拒绝测试稿");
+  assert.strictEqual(resolvePublishCompletion(rejected).exitCode, 4);
+
+  const httpError = await runDouyinPublication({
+    1: [dyResponse("/web/api/media/aweme/create/", {}, { status: 403 })],
+  }, [post]);
+  assert.strictEqual(resolvePublishCompletion(httpError).exitCode, 4);
+  assert.strictEqual(httpError.publishBlockHint, "HTTP 403");
+
   // 1. 地址未变化 → 发布异常
   {
     const page = createPage(["https://x.com/publish", "https://x.com/publish"]);

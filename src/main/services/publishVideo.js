@@ -427,6 +427,7 @@ async function runSingleFilePublishInner(
             // undefined 时 JSON.stringify 自动省略，保持老版本输出兼容
             draftVerified: payload && payload.draftVerified,
             draftUrlUnchanged: payload && payload.draftUrlUnchanged,
+            workId: payload?.workId,
           });
         } else if (channel === "puppeteer-noLogin") {
           if (payload && payload.taskId != null && payload.taskId !== taskId) {

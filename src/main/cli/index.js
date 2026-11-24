@@ -685,6 +685,7 @@ export async function runCliMain(argv = process.argv) {
           ...(result.draftUrlUnchanged !== undefined
             ? { draftUrlUnchanged: result.draftUrlUnchanged }
             : {}),
+          ...(result.workId ? { workId: result.workId } : {}),
           message: result.message,
         })
       );

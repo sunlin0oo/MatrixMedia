@@ -3,6 +3,7 @@ import fs from "fs";
 import { normalizeCoverForUpload } from "../coverCompat.js";
 import { resolveVideoLinkOption } from "../../../shared/videoLink.js";
 import { attachDyProductLink } from "./dyProductLink.js";
+import { watchDyPublishReceipt } from "./dyPublishReceipt.js";
 import { resolveDyCreativeStatementLabel } from "../../../shared/creativeStatement.js";
 import {
   readPageUrl,
@@ -996,25 +997,25 @@ export default async function (page, data, window, event) {
     await verifyDyDescriptionBeforePublish(page, text, data);
 
     const urlBefore = readPageUrl(page);
-    await clickDyPublish(page, isDraftMode);
-    // 抖音网页端没有草稿箱：点击成功 ≠ 草稿已留底，回执必须如实标注（P1-4）
-    console.log(
-      isDraftMode
-        ? "✅ 抖音已点击存草稿（网页端无草稿箱，未能核验）"
-        : "✅ 抖音视频上传成功"
-    );
-    await replyPublishOutcome({
-      page,
-      data,
-      window,
-      event,
-      urlBefore,
-      isDraftMode,
-      successMessage: isDraftMode
-        ? "已点击存草稿（抖音网页端无草稿箱，无法核验）"
-        : "上传成功",
-      extraPayload: isDraftMode ? { draftUnverified: true } : {},
-    });
+    const receipt = isDraftMode ? null : watchDyPublishReceipt(page);
+    try {
+      await clickDyPublish(page, isDraftMode);
+      await replyPublishOutcome({
+        page,
+        data,
+        window,
+        event,
+        urlBefore,
+        isDraftMode,
+        readPlatformVerdict: receipt?.read,
+        successMessage: isDraftMode
+          ? "已点击存草稿（抖音网页端无草稿箱，无法核验）"
+          : "抖音已确认创建作品",
+        extraPayload: isDraftMode ? { draftUnverified: true } : {},
+      });
+    } finally {
+      receipt?.dispose();
+    }
   } catch (e) {
     const detail = (e && e.message) || String(e);
     await replyPublishFailure({
