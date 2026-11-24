@@ -18,98 +18,84 @@ import {
   normalizeVideoTags,
 } from "../../../shared/videoMetadata.js";
 
-async function waitForBlblAutoCover(page) {
-  await pollPageUntil(
-    page,
-    () => {
-      const main = document.querySelector(".cover-main");
-      if (!main) return false;
-      const empty = main.querySelector(".cover-empty");
-      const img = main.querySelector(".cover-img");
-      return !empty && !!img;
-    },
-    WAIT_UPLOAD_PROCESSING_MS,
-    2000,
-    "哔哩哔哩封面自动生成超时"
-  );
-}
+const COVER_EDITOR = ".cover-editor.bcc-dialog__wrap";
+const COVER_SYNC = ".videoup-confirm-modal.bcc-dialog__wrap";
+const COVER_TIMEOUT_MS = 20_000;
 
 export function findBlblCoverEntry(root = document) {
   return root.querySelector(".cover-empty");
 }
 
-/**
- * 视频上传成功后默认设置封面：
- * 点击「封面设置」→ 弹窗中滑块往左滑 10px → 点击「完成」。
- * 任何步骤失败均跳过，不阻断发布。
- */
-async function handleBlblCover(page) {
-  try {
-    // 1. 等待并点击新版封面设置入口
-    const deadline = Date.now() + WAIT_SELECTOR_APPEAR_MS;
-    let coverEntry = null;
-    while (!coverEntry && Date.now() < deadline) {
-      const handle = await page
-        .evaluateHandle(findBlblCoverEntry)
-        .catch(() => null);
-      coverEntry = handle?.asElement() || null;
-      if (!coverEntry) {
-        await handle?.dispose();
-        await page.waitForTimeout(2000);
-      }
-    }
-    if (!coverEntry) throw new Error("未找到哔哩哔哩封面设置入口");
-    await coverEntry.click({ delay: 200 });
-    await coverEntry.dispose();
-    console.log("[blbl] 已点击封面设置入口");
+function readBlblCover() {
+  const cover = document.querySelector(".cover-main .cover-img");
+  return cover?.querySelector("img")?.getAttribute("src") ||
+    cover?.getAttribute("src") || cover?.getAttribute("style") || "";
+}
 
-    // 2. 等待封面编辑弹窗
-    await page.waitForSelector(".cover-editor.bcc-dialog__wrap", {
-      visible: true,
-      timeout: WAIT_SELECTOR_APPEAR_MS,
-    });
-    await page.waitForTimeout(1000); // 等待弹窗内组件渲染
+export function clickBlblCoverAction(selector, label) {
+  const dialog = document.querySelector(selector);
+  if (!dialog?.offsetHeight) return false;
+  const control = [...dialog.querySelectorAll("button, .button")]
+    .find((e) => e.offsetHeight && !e.disabled && !e.classList.contains("disabled") &&
+      e.textContent.trim() === label);
+  if (!control) return false;
+  control.click();
+  return true;
+}
 
-    // 3. 滑块往左滑 10px
-    const handle = await page.waitForSelector(".vue-slider-dot-handle", {
-      visible: true,
-      timeout: WAIT_SELECTOR_APPEAR_MS,
+export async function handleBlblCover(page, coverPath) {
+  const originalCover = await page.evaluate(readBlblCover);
+  if (!coverPath && originalCover) return;
+
+  // 在隐藏窗口使用封面入口本身，避免坐标点击落到引导层上。
+  const opened = await page.evaluate(() => {
+    const entry = document.querySelector(".cover-main .cover-empty, .cover-main .cover-img");
+    if (!entry) return false;
+    entry.click();
+    return true;
+  });
+  if (!opened) throw new Error("未找到哔哩哔哩封面设置入口");
+  await page.waitForSelector(COVER_EDITOR, { visible: true, timeout: COVER_TIMEOUT_MS });
+
+  if (coverPath) {
+    const input = await page.waitForSelector(`${COVER_EDITOR} .cover-upload input[type="file"]`, {
+      timeout: COVER_TIMEOUT_MS,
     });
-    const box = await handle.boundingBox();
+    await input.uploadFile(path.resolve(coverPath));
+  } else {
+    const slider = await page.$(`${COVER_EDITOR} .vue-slider-dot-handle`);
+    const box = slider && await slider.boundingBox();
     if (box) {
-      const cx = box.x + box.width / 2;
-      const cy = box.y + box.height / 2;
-      await page.mouse.move(cx, cy);
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
       await page.mouse.down();
-      await page.mouse.move(cx - 10, cy, { steps: 5 });
+      await page.mouse.move(x - 10, y, { steps: 5 });
       await page.mouse.up();
-      console.log("[blbl] 滑块已往左滑 10px");
     }
-
-    await page.waitForTimeout(500);
-
-    // 4. 点击「完成」按钮
-    const submitClicked = await page.evaluate(() => {
-      const container = document.querySelector(".cover-editor") || document;
-      const btns = container.querySelectorAll(".button.submit");
-      for (const btn of btns) {
-        if ((btn.textContent || "").trim().includes("完成")) {
-          btn.click();
-          return true;
-        }
-      }
-      return false;
-    });
-    if (submitClicked) {
-      console.log("[blbl] 封面设置完成");
-    } else {
-      console.warn("[blbl] 未找到封面完成按钮，跳过");
-    }
-
-    await page.waitForTimeout(1000); // 等待弹窗关闭
-  } catch (e) {
-    console.warn("[blbl] 封面设置失败，跳过:", e?.message || e);
   }
+
+  await page.waitForSelector(`${COVER_EDITOR} canvas.lower-canvas`, {
+    visible: true,
+    timeout: COVER_TIMEOUT_MS,
+  });
+  const deadline = Date.now() + COVER_TIMEOUT_MS;
+  let nextFinish = 0;
+  while (Date.now() < deadline) {
+    const finished = await page.evaluate((selector) => !document.querySelector(selector)?.offsetHeight, COVER_EDITOR);
+    if (finished) {
+      const current = await page.evaluate(readBlblCover);
+      if (current && (!coverPath || current !== originalCover)) return;
+    } else if (await page.evaluate(clickBlblCoverAction, COVER_SYNC, "确认同步")) {
+      console.log("[blbl] 已同步个人空间封面");
+      nextFinish = Date.now() + 800;
+    } else if (Date.now() >= nextFinish) {
+      await page.evaluate(clickBlblCoverAction, COVER_EDITOR, "完成");
+      nextFinish = Date.now() + 1800;
+    }
+    await page.waitForTimeout(400);
+  }
+  throw new Error("哔哩哔哩未确认保存封面");
 }
 
 async function selectBlblCreativeStatement(page, data) {
@@ -125,14 +111,9 @@ async function selectBlblCreativeStatement(page, data) {
     !!opt.optionalAuth
   );
 
-  const trigger = await page.$(
-    ".statement-content .bcc-select-input-wrap input"
-  );
-  if (!trigger) {
-    console.warn("未找到哔哩哔哩创作声明选择器，跳过");
-    return;
-  }
-  await trigger.click({ delay: 200 });
+  const trigger = ".statement-content .bcc-select-input-wrap input";
+  await page.waitForSelector(trigger, { visible: true, timeout: COVER_TIMEOUT_MS });
+  await page.$eval(trigger, (input) => input.click());
   await page.waitForSelector(".statement-content .bcc-select-list-wrap", {
     visible: true,
     timeout: WAIT_SELECTOR_APPEAR_MS,
@@ -150,25 +131,22 @@ async function selectBlblCreativeStatement(page, data) {
         }
         return false;
       }
-      const spans = document.querySelectorAll(
-        ".statement-content li.bcc-option span"
-      );
-      for (const span of spans) {
-        if (span.textContent.trim() === text) {
-          span.closest("li.bcc-option")?.click();
-          return true;
-        }
-      }
-      return false;
+      const option = [...document.querySelectorAll(".statement-content li.bcc-option")]
+        .find((e) => e.offsetHeight && e.textContent.trim() === text);
+      if (!option) return false;
+      option.click();
+      return true;
     },
     label,
     !!opt.optionalAuth
   );
 
   if (!picked) {
-    console.warn(`未找到哔哩哔哩创作声明选项: ${label}`);
+    throw new Error(`未找到哔哩哔哩创作声明选项: ${label}`);
   }
-  await page.waitForTimeout(300);
+  if (!opt.optionalAuth && await page.$eval(trigger, (input) => input.value) !== label) {
+    throw new Error("哔哩哔哩创作声明未写入");
+  }
 }
 
 export default async function (page, data, window, event) {
@@ -176,125 +154,99 @@ export default async function (page, data, window, event) {
     data.publishMode === "draft" || data.publishToDraft === true;
   const text = buildPlatformVideoText("哔哩哔哩", data.data);
 
-  console.log(data);
   try {
-    let sel = '.bcc-upload input[type="file"]';
-    await page.waitForSelector(sel, { timeout: WAIT_SELECTOR_APPEAR_MS });
-    const uploadInputs = await page.$(sel);
-    await uploadInputs.uploadFile(path.resolve(data.filePath));
-  } catch (err) {
-    console.error("文件上传失败:", err);
-  }
-
-  try {
-    const selector = '.input-instance input[placeholder="请输入稿件标题"]';
-    await page.waitForSelector(selector, { timeout: WAIT_SELECTOR_APPEAR_MS });
-    const input = await page.$(selector);
-    await input.click({ clickCount: 3 }); // 三击全选
-    await page.keyboard.press("Backspace"); // 删除内容
-    await page.keyboard.type(text.title, { delay: 50 });
-  } catch (e) {
-    console.error("❌ 输入标题失败", e);
-  }
-
-  // 标题输入完后立即选择创作声明（必须声明）
-  try {
-    await selectBlblCreativeStatement(page, data);
-  } catch (e) {
-    console.warn("哔哩哔哩创作声明选择未完成:", e?.message || e);
-  }
-
-  try {
-    const selector = ".video-human-type .select-container";
-    await page.waitForSelector(selector, { timeout: WAIT_SELECTOR_APPEAR_MS });
-    const input = await page.$(selector);
-    await input.click();
-    await page.waitForSelector(".human-type-list", {
+    const upload = await page.waitForSelector('.bcc-upload input[type="file"]', {
       timeout: WAIT_SELECTOR_APPEAR_MS,
     });
-    const input2 = await page.$('.human-type-list div[title="影视"]');
-    await input2.click();
-  } catch (e) {
-    console.error("❌ 输入类型失败", e);
-  }
-  try {
-    const selector = ".desc-container .ql-editor";
-    await page.waitForSelector(selector, { timeout: WAIT_SELECTOR_APPEAR_MS });
-    const input = await page.$(selector);
-    await input.click();
-    // 清掉旧内容再输入：B 站投稿页同分区可能恢复上次简介，不清空会追加成双份
-    await input
-      .evaluate((el) => {
-        el.focus();
-        const sel = window.getSelection();
-        if (sel && sel.selectAllChildren) {
-          sel.selectAllChildren(el);
-          if (document.execCommand) document.execCommand("delete");
-        }
-      })
-      .catch(() => {});
-    if (text.description) {
-      await page.keyboard.type(text.description);
-    }
-  } catch (e) {
-    console.error("❌ 输入简介失败", e);
-  }
-  try {
-    const tag = normalizeVideoTags(data.data.tags);
-    const selector = ".tag-container .input-instance input";
-    await page.waitForSelector(selector, { timeout: WAIT_SELECTOR_APPEAR_MS });
-    const input = await page.$(selector);
-    await input.focus();
-    // 标签规则是输入一个词后按回车
-    console.log(tag);
-    for (let i = 0; i < tag.length; i++) {
-      await page.keyboard.type(tag[i], { delay: 100 });
-      await page.keyboard.press("Enter");
-      await page.waitForTimeout(500);
-      await input.focus();
-    }
-  } catch (e) {
-    console.error("❌ 输入标签失败", e);
-  }
-
-  try {
-    // 用 pollPageUntil 替代 waitForSelector，避免 puppeteer 默认 protocolTimeout
-    // (约 180s) 把单次 Runtime.callFunctionOn 砍掉，导致弱网/大文件场景下假性超时。
+    await upload.uploadFile(path.resolve(data.filePath));
     await pollPageUntil(
       page,
       () => !!document.querySelector(".file-item-content-status .success"),
       WAIT_UPLOAD_PROCESSING_MS,
-      2000,
+      1000,
       "等待哔哩哔哩视频上传完成超时"
     );
-  } catch (e) {
-    console.warn("哔哩哔哩视频上传未完成，跳过后续步骤:", e?.message || e);
-  }
+    await handleBlblCover(page, data.data.coverPath);
 
-  await handleBlblCover(page);
-
-  try {
-    await page.waitForTimeout(500);
-    // 点击一下空白的区域
-    await page.click("body", { delay: 200 });
-    await page.waitForSelector(".submit-container .submit-add", {
-      timeout: WAIT_SELECTOR_APPEAR_MS,
-    });
-    // 存到草稿
-    await page.waitForSelector(".submit-draft", {
-      timeout: WAIT_SELECTOR_APPEAR_MS,
-    });
-    const urlBefore = readPageUrl(page);
-    if (isDraftMode) {
-      await page.click(".submit-draft", { delay: 200 });
-    } else {
-      // 发布
-      await page.click(".submit-add", { clickCount: 2, delay: 200 });
+    // 先让上传和分区初始化结束，再填写可能被重置的字段。
+    const category = await page.$(".video-human-type .select-container");
+    if (category) {
+      await category.evaluate((field) => field.click());
+      const option = await page.$('.human-type-list div[title="影视"]');
+      if (option) await option.evaluate((field) => field.click());
+      else await category.evaluate((field) => field.click());
     }
-    // 检测._phone-label_1eni7_34 消失
-    console.log(
-      isDraftMode ? "✅ 哔哩哔哩视频已保存草稿" : "✅ 哔哩哔哩视频上传成功"
-    );
+    const titleSelector = 'input[placeholder="请输入稿件标题"]';
+    await page.$eval(titleSelector, (field) => { field.focus(); field.select(); });
+    await page.keyboard.sendCharacter(text.title);
+    const descriptionSelector = ".desc-container .ql-editor";
+    await page.$eval(descriptionSelector, (editor) => {
+      editor.focus();
+      editor.ownerDocument.getSelection().selectAllChildren(editor);
+    });
+    await page.keyboard.press("Backspace");
+    if (text.description) await page.keyboard.sendCharacter(text.description);
+
+    const tags = [...new Set(normalizeVideoTags(data.data.tags))];
+    if (tags.length) {
+      for (let remaining = 10; remaining > 0; remaining -= 1) {
+        const point = await page.evaluate((expected) => {
+          const chip = [...document.querySelectorAll(".tag-pre-wrp .label-item-v2-container")]
+            .find((item) => !expected.includes(item.textContent.trim()));
+          const remove = chip?.querySelector(".close");
+          if (!remove) return null;
+          remove.scrollIntoView({ block: "center" });
+          const box = remove.getBoundingClientRect();
+          return [box.x + box.width / 2, box.y + box.height / 2];
+        }, tags);
+        if (!point) break;
+        await page.mouse.click(...point);
+        await page.waitForTimeout(150);
+      }
+      for (const tag of tags) {
+        const present = await page.evaluate((expected) =>
+          [...document.querySelectorAll(".tag-pre-wrp .label-item-v2-content")]
+            .some((item) => item.textContent.trim() === expected), tag);
+        if (present) continue;
+        await page.$eval('.tag-container input[placeholder*="创建标签"]', (field) => {
+          field.focus();
+          field.select();
+        });
+        await page.keyboard.sendCharacter(tag);
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(300);
+      }
+    }
+    await selectBlblCreativeStatement(page, data);
+
+    const fields = await page.evaluate((titleField, descField) => {
+      const editor = document.querySelector(descField);
+      return {
+        title: document.querySelector(titleField)?.value,
+        description: [...editor.children].map((block) => block.textContent).join("\n"),
+        tags: [...document.querySelectorAll(".tag-pre-wrp .label-item-v2-content")]
+          .map((item) => item.textContent.trim()),
+      };
+    }, titleSelector, descriptionSelector);
+    const tagsMatch = !tags.length ||
+      (fields.tags.length === tags.length && tags.every((tag) => fields.tags.includes(tag)));
+    const mismatches = [
+      fields.title !== text.title && "标题",
+      fields.description.replace(/\u00a0/g, " ").trim() !== text.description.trim() && "简介",
+      !tagsMatch && "标签",
+    ].filter(Boolean);
+    if (mismatches.length) {
+      throw new Error(`哔哩哔哩以下字段与待投稿稿件不一致：${mismatches.join("、")}`);
+    }
+    const action = isDraftMode ? ".submit-draft" : ".submit-container .submit-add";
+    await page.waitForSelector(action, { visible: true, timeout: COVER_TIMEOUT_MS });
+    const urlBefore = readPageUrl(page);
+    await page.$eval(action, (button) => {
+      if (button.disabled || button.classList.contains("disabled")) {
+        throw new Error("哔哩哔哩投稿按钮不可用");
+      }
+      button.click();
+    });
     await replyPublishOutcome({
       page,
       data,
