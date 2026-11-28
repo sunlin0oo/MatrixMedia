@@ -105,6 +105,9 @@ export async function runSingleFilePublish(
   }
 
   const sourceFile = String(v.file || "").trim();
+  if ((v.xhsImages || []).some(file => !fs.existsSync(file) || !fs.statSync(file).isFile())) {
+    return { exitCode: 2, status: "failed", message: "小红书图文包含不存在的图片文件" };
+  }
   const stem = fileStemFromSource(sourceFile);
   const metadata = normalizeVideoMetadata(v, v.platform);
   const bookName = (v.bookName && String(v.bookName).trim()) || stem;
@@ -193,7 +196,9 @@ async function runSingleFilePublishInner(
       coverPath,
       noDownload: v.noDownload === true,
     },
-    url: cfg.upload,
+    url: v.xhsImages?.length
+      ? cfg.upload.replace("target=video", "target=image")
+      : cfg.upload,
     show: v.show,
     mmCliSuppressWindow: false,
     publishMode: effectivePublishMode.publishMode,
@@ -204,6 +209,8 @@ async function runSingleFilePublishInner(
     partition: v.partition,
     phone: derivePhoneForRecord(v),
     filePath: resolvedFile,
+    xhsImages: (v.xhsImages || []).map(file => path.resolve(file)),
+    xhsVerifiedDraft: v.platform === "小红书" && v.draft === true && !metadata.tags.length,
     pt: v.platform,
     useRealBrowser: Boolean(v.useRealBrowser),
   };
@@ -237,7 +244,8 @@ async function runSingleFilePublishInner(
     phone: derivePhoneForRecord(v),
     partition: v.partition,
     url: cfg.listIndex,
-    uploadUrl: cfg.upload,
+    uploadUrl: taskPayload.url,
+    xhsImages: taskPayload.xhsImages,
     date: recordDate,
     publishAttemptCount: 1,
     republishCount: 0,
@@ -336,7 +344,10 @@ async function runSingleFilePublishInner(
             it.textOtherName === recordItem.textOtherName &&
             it.pt === recordItem.pt &&
             it.selectedFile === recordItem.selectedFile &&
-            it.textType === recordItem.textType
+            it.textType === recordItem.textType &&
+            (!recordItem.xhsImages.length ||
+              (it.partition === recordItem.partition &&
+                JSON.stringify(it.xhsImages) === JSON.stringify(recordItem.xhsImages)))
         );
       if (found) recordId = found.id;
     }

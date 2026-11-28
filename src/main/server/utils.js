@@ -108,6 +108,10 @@ function isSamePushDataRecord(existingItem, newItem) {
     );
   }
 
+  if (existingItem.xhsImages?.length || newItem.xhsImages?.length) {
+    return existingItem.partition === newItem.partition &&
+      JSON.stringify(existingItem.xhsImages) === JSON.stringify(newItem.xhsImages);
+  }
   return existingItem.selectedFile === newItem.selectedFile;
 }
 

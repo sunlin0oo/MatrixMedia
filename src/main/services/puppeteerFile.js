@@ -171,6 +171,16 @@ export function hasActivePublishTasks() {
 
 function isExpectedPublishUrl(data, currentUrl) {
   if (currentUrl === data.url) return true;
+  if (data?.pt === "小红书") {
+    try {
+      const current = new URL(currentUrl);
+      const expected = new URL(data.url);
+      return current.origin === expected.origin && current.pathname === expected.pathname &&
+        current.searchParams.get("target") === expected.searchParams.get("target");
+    } catch (_) {
+      return false;
+    }
+  }
   if (data && data.pt === "掘金") {
     try {
       const current = new URL(currentUrl);

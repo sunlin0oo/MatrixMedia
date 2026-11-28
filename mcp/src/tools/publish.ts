@@ -118,7 +118,14 @@ export const publishVideoTool: Tool = {
         required: ["type"],
       },
     },
-    required: ["platform", "file", "title", "phone"],
+    xhsImages: {
+      type: "array",
+      items: { type: "string" },
+      minItems: 1,
+      maxItems: 18,
+      description: "Local image paths for a Xiaohongshu draft. Set draft=true and omit file.",
+    },
+    required: ["platform", "title", "phone"],
   },
 };
 
@@ -128,6 +135,7 @@ export async function handlePublishVideo(
 ): Promise<string> {
   const platform = args.platform;
   const file = args.file;
+  const images = args.xhsImages;
   const title = args.title;
   const description = args.description;
   const shortTitle = args.shortTitle;
@@ -154,7 +162,12 @@ export async function handlePublishVideo(
     throw new Error("phone must be non-empty string");
   }
 
-  if (typeof file !== "string" || file.length === 0) {
+  if (images !== undefined) {
+    if (platform !== "xhs" || draft !== true || file !== undefined || !Array.isArray(images) ||
+        images.length < 1 || images.length > 18 || images.some(image => typeof image !== "string" || !image)) {
+      throw new Error("xhsImages requires platform=xhs, draft=true, 1–18 image paths and no file");
+    }
+  } else if (typeof file !== "string" || file.length === 0) {
     throw new Error("file must be non-empty string");
   }
 
@@ -208,8 +221,7 @@ export async function handlePublishVideo(
     "publish",
     "-p",
     String(platform),
-    "-f",
-    file,
+    ...(Array.isArray(images) ? images.flatMap(image => ["--xhs-image", String(image)]) : ["-f", String(file)]),
     "-t",
     String(title),
     // The CLI derives persist:<phone><平台中文名> itself, keeping every platform alias in sync.

@@ -30,6 +30,7 @@ export function parsePublishArgs(subArgv) {
   const out = {
     platform: null,
     file: null,
+    xhsImages: [],
     phone: null,
     partition: null,
     title: null,
@@ -58,6 +59,8 @@ export function parsePublishArgs(subArgv) {
       out.platform = args[++i];
     } else if (a === "--file" || a === "-f") {
       out.file = args[++i];
+    } else if (a === "--xhs-image") {
+      out.xhsImages.push(args[++i]);
     } else if (a === "--phone") {
       out.phone = args[++i];
     } else if (a === "--partition") {
@@ -119,6 +122,15 @@ export function parsePublishArgs(subArgv) {
     return { ok: false, error: `未知平台: ${out.platform}` };
   }
   out.platform = pt;
+  if (out.xhsImages.length) {
+    if (pt !== "小红书" || !out.draft || out.file || out.dir || out.config || out.publishAt) {
+      return { ok: false, error: "--xhs-image 仅用于小红书即时暂存，请带 --draft，并省略 --file、批量和定时参数" };
+    }
+    if (out.xhsImages.length > 18 || out.xhsImages.some(file => !/\.(?:png|jpe?g|webp)$/i.test(file || "") || /^https?:/i.test(file))) {
+      return { ok: false, error: "--xhs-image 需要 1 至 18 张本地 PNG、JPEG 或 WebP 图片" };
+    }
+    out.file = out.xhsImages[0];
+  }
   if (out.bt2) {
     if (out.platform === "视频号" && !out.shortTitle) out.shortTitle = out.bt2;
     if (out.platform !== "视频号" && !out.description)
@@ -334,6 +346,9 @@ export function publishBodyToArgv(body) {
 
   pushPair(["platform", "p"], "-p");
   pushPair(["file", "f"], "-f");
+  if (Array.isArray(body.xhsImages)) {
+    for (const image of body.xhsImages) argv.push("--xhs-image", String(image));
+  }
   pushPair(["phone"], "--phone");
   pushPair(["partition"], "--partition");
   pushPair(["title", "t"], "-t");
@@ -652,6 +667,7 @@ export function publishHelpText() {
 选项:
   -p, --platform <id>   平台：dy|抖音、tt|头条、ks|快手、blbl|哔哩哔哩、bjh|百家号、sph|视频号、xhs|小红书、fqsp|番茄视频
   -f, --file <path>     本地视频文件路径，或 http(s) 远程视频 URL（远程会先下载到临时目录，发布结束后自动删除）
+      --xhs-image <path>  小红书图文草稿，可重复传入 1 至 18 张本地图片，须带 --draft
       --dir <path>          [batch] video directory path; must be paired with --config
       --config <path>       [batch] xlsx 声明文件（列：文件名/标题/简介/标签/视频号短标题/创作声明）
       --cs, --creative-statement <val>  creative statement value for single-file mode.

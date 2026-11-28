@@ -717,9 +717,13 @@ export async function runCliMain(argv = process.argv) {
         小红书: "xhs",
       };
       const alias = aliasMap[v.platform] || "<平台>";
-      console.error(
-        `提示: 先执行 cli login -p ${alias} --phone ${v.phone || "<手机号>"} 在本机完成扫码，再重跑本次发布。`
-      );
+      if (alias === "dy" || alias === "sph") {
+        console.error(
+          `提示: 先执行 cli login -p ${alias} --phone ${v.phone || "<手机号>"} 在本机完成扫码，再重跑本次发布。`
+        );
+      } else {
+        console.error("提示: 请在矩媒的媒体平台管理中重新登录对应账号。");
+      }
     } else if (result.exitCode === 3) {
       console.error(result.message || "登录态异常或未登录");
       if (v.platform === "抖音") {

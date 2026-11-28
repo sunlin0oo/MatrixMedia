@@ -482,7 +482,8 @@ export default {
       return false;
     },
     canRepublish(row) {
-      return row && (row.textType === "local" || row.textType === "article");
+      return row && (row.textType === "local" || row.textType === "article") &&
+        !(row.showAlltype || []).some(item => item.xhsImages?.length);
     },
     async handleRepublish(row) {
       const details = (row && row.showAlltype) || [];

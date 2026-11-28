@@ -19,6 +19,18 @@ const {
 } = require("../src/main/cli/parsePublishArgs");
 const { resolvePublishCompletion } = require("../src/shared/publishResult");
 
+const xhsImages = ["./cover.png", "./card-02.jpg"];
+const xhsBase = ["-p", "xhs", "--phone", "13800138000", "-t", "图文草稿"];
+const xhsArgs = xhsImages.flatMap(file => ["--xhs-image", file]);
+const xhsDraft = parsePublishArgs([...xhsBase, "--draft", ...xhsArgs]);
+assert.strictEqual(xhsDraft.ok, true);
+assert.deepStrictEqual(xhsDraft.value.xhsImages, xhsImages);
+assert.strictEqual(xhsDraft.value.file, xhsImages[0]);
+assert.strictEqual(parsePublishArgs([...xhsBase, ...xhsArgs]).ok, false);
+assert.strictEqual(parsePublishArgs([...baseArgv(), "--draft", ...xhsArgs]).ok, false);
+assert.strictEqual(parsePublishRequest({ platform: "xhs", phone: "account", title: "图文草稿",
+  draft: true, xhsImages }).ok, true);
+
 // 基础有效 argv（不含 --draft）
 function baseArgv() {
   return ["-p", "dy", "--phone", "13800138000", "-f", "./v.mp4", "-t", "标题"];

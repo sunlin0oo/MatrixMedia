@@ -1,4 +1,5 @@
 import path from "path";
+import { saveXhsDraft } from "./xhsDraft.js";
 import {
   readPageUrl,
   replyPublishFailure,
@@ -269,6 +270,10 @@ async function waitXhs(page, min = 1500, max = 4000) {
 export default async function (page, data, window, event) {
   const isDraftMode =
     data.publishMode === "draft" || data.publishToDraft === true;
+  if (isDraftMode && (data.xhsVerifiedDraft || data.xhsImages?.length)) {
+    return saveXhsDraft(page, data, window, event);
+  }
+  if (data.xhsImages?.length) throw new Error("小红书图文只支持暂存");
   console.log("小红书上传开始:", data);
 
   try {
